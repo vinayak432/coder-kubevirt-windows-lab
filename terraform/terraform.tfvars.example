@@ -1,0 +1,8 @@
+region = "us-east-1"
+# Restrict the EKS API to your own IP:
+# api_allowed_cidrs = ["203.0.113.10/32"]
+
+# m8i.2xlarge (8 vCPU/32 GiB) fits roughly two 8 GiB Windows VMs.
+# For 3-4 VMs use m8i.4xlarge and set kvm_core_count = 8.
+kvm_instance_type = "m8i.2xlarge"
+kvm_core_count    = 4

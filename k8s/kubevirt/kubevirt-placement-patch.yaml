@@ -1,0 +1,5 @@
+spec:
+  workloads:
+    nodePlacement:
+      nodeSelector:
+        workload: kvm
