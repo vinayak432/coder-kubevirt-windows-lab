@@ -1,0 +1,66 @@
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: win-gui-builder-v2
+  namespace: coder-workspaces
+spec:
+  runStrategy: Halted
+  template:
+    metadata:
+      labels:
+        kubevirt.io/domain: win-gui-builder-v2
+    spec:
+      nodeSelector:
+        workload: kvm
+      terminationGracePeriodSeconds: 60
+      domain:
+        cpu:
+          cores: 4
+        memory:
+          guest: 8Gi
+        features:
+          acpi: {}
+          apic: {}
+          hyperv:
+            relaxed: {}
+            vapic: {}
+            spinlocks:
+              spinlocks: 8191
+        clock:
+          utc: {}
+          timer:
+            hpet:
+              present: false
+            pit:
+              tickPolicy: delay
+            rtc:
+              tickPolicy: catchup
+            hyperv: {}
+        devices:
+          disks:
+            - name: installiso
+              bootOrder: 1
+              cdrom:
+                bus: sata
+            - name: rootdisk
+              bootOrder: 2
+              disk:
+                bus: sata
+          interfaces:
+            - name: default
+              model: e1000e
+              masquerade: {}
+          inputs:
+            - name: tablet
+              type: tablet
+              bus: usb
+      networks:
+        - name: default
+          pod: {}
+      volumes:
+        - name: installiso
+          persistentVolumeClaim:
+            claimName: win2022-iso
+        - name: rootdisk
+          persistentVolumeClaim:
+            claimName: win2022-gui-golden-v2

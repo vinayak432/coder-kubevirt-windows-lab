@@ -29,8 +29,8 @@ variable "namespace" {
 
 variable "golden_pvc_name" {
   type        = string
-  default     = "win2022-golden"
-  description = "Sysprepped golden disk (see docs/golden-image.md). Must be in var.namespace."
+  default     = "win2022-gui-golden-v2"
+  description = "Windows Server 2022 GUI golden disk. Sysprep and final validation are pending."
 }
 
 variable "storage_class" {
@@ -101,23 +101,14 @@ data "coder_parameter" "memory_gb" {
 data "coder_parameter" "disk_gb" {
   name         = "disk_gb"
   display_name = "Disk (GiB)"
-  description  = "Must be >= golden image size (80). Chosen at creation, not changeable."
+  description  = "Must be >= the current 91 GiB GUI golden disk. Chosen at creation, not changeable."
   type         = "number"
   default      = "100"
   mutable      = false
   validation {
-    min = 80
+    min = 91
     max = 300
   }
-}
-
-data "coder_parameter" "guest_is_admin" {
-  name         = "guest_is_admin"
-  display_name = "Local administrator rights"
-  description  = "Admin lets the developer read the agent token stored in the VM. Leave off unless needed."
-  type         = "bool"
-  default      = "false"
-  mutable      = true
 }
 
 locals {
@@ -172,12 +163,11 @@ resource "kubernetes_secret_v1" "boot" {
     labels    = local.labels
   }
   data = {
-    coder_agent_token  = coder_agent.main.token
-    coder_init_script  = coder_agent.main.init_script
-    guest_username     = var.guest_username
-    guest_password     = random_password.guest.result
-    guest_hostname     = local.hostname
-    guest_is_admin     = tostring(data.coder_parameter.guest_is_admin.value)
+    coder_agent_token = coder_agent.main.token
+    coder_init_script = coder_agent.main.init_script
+    guest_username    = var.guest_username
+    guest_password    = random_password.guest.result
+    guest_hostname    = local.hostname
   }
 }
 

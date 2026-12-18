@@ -1,8 +1,32 @@
+# Terraform
 .terraform/
 *.tfstate
 *.tfstate.*
+.terraform.tfstate.lock.info
 terraform.tfvars
+
+# Secrets and credentials
 *.pem
 .env
-kubeconfig*
+.env.*
+!.env.example
 .secrets/
+kubeconfig*
+
+# Windows installation media and VM disks
+*.iso
+*.vhd
+*.vhdx
+*.qcow2
+*.vmdk
+*.img
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# OS-generated files
+.DS_Store
+Thumbs.db
+Desktop.ini

@@ -1,51 +1,217 @@
-# coder-kubevirt-windows-lab
+# Coder + KubeVirt Windows GUI Workspaces on AWS EKS
 
-Windows GUI developer workspaces on **Coder**, running as **KubeVirt VMs** on an **EKS** node group
-with **nested virtualization** (regular, non-bare-metal EC2). Developers connect with **Microsoft RDP**
-through Coder's port-forward (this replaces KasmVNC as the desktop path).
+A lab project for delivering Windows Server 2022 GUI developer workspaces using **Coder**, **KubeVirt**, **Containerized Data Importer (CDI)** and **Amazon Elastic Kubernetes Service (EKS)**.
 
+Each developer workspace is designed to run in an isolated Windows virtual machine, backed by its own cloned persistent disk. Developers access the Windows desktop using Microsoft Remote Desktop (RDP).
+
+> **Project status:** Core infrastructure and Windows GUI image installation have been completed in the Mumbai AWS region. Direct VM RDP connectivity has been tested. Final Sysprep preparation, Coder agent connectivity and reliable workspace lifecycle automation remain under validation. This repository is a lab implementation, not yet a production-ready deployment.
+
+## Architecture
+
+```text
+Developer Laptop
+      |
+      | Microsoft Remote Desktop (RDP)
+      |
+      v
+Coder Server
+(AWS EKS)
+      |
+      | Coder workspace orchestration
+      |
+      v
+Terraform + Kubernetes Provider
+      |
+      v
+KubeVirt VirtualMachine
+      |
+      +---------------------------+
+      |                           |
+      v                           v
+Windows Server 2022 GUI       Persistent Disk
+Workspace VM                  Cloned Golden PVC
+      |
+      v
+Windows RDP Service
+      |
+      v
+Developer Desktop
 ```
-Laptop (mstsc -> localhost:3399)
-  -> coder port-forward <ws> --tcp 3399:3389
-  -> Coder server (pod on EKS system nodes)
-  -> Coder agent INSIDE the Windows guest  (outbound connection, via NAT gateway)
-  -> RDP 3389 inside the guest
 
-Workspace create/start/stop/delete:
-  Coder Terraform template -> kubernetes provider -> KubeVirt VirtualMachine
-  -> VM pod on the KVM node (m8i, nested virtualization) -> own cloned EBS disk
-```
+### Infrastructure components
 
-## What you get
-| Layer | Where |
+| Component | Responsibility |
 |---|---|
-| VPC, NAT, EKS, system + KVM node groups, EBS CSI | `terraform/` |
-| StorageClass, KubeVirt, CDI, virtctl | `scripts/02-*`, `k8s/` |
-| Postgres + Coder (Helm), RBAC for VM objects | `scripts/03-*`, `k8s/coder/` |
-| Golden Windows image (manual build, scripted prep) | `docs/golden-image.md`, `golden-image/` |
-| Coder template: 1 VM per workspace | `coder-template/windows-kubevirt/` |
+| AWS EKS | Kubernetes control plane and worker infrastructure |
+| KubeVirt | Runs Windows virtual machines inside Kubernetes |
+| CDI | Imports and clones virtual machine disks |
+| EBS CSI Driver | Provides persistent EBS-backed storage |
+| Coder | Workspace provisioning and lifecycle management |
+| Terraform | Defines Coder workspace infrastructure |
+| Windows Server 2022 | GUI developer environment |
+| Microsoft RDP | Remote desktop connectivity |
 
-## Run order (each step has a checkpoint - do not skip them)
-1. `REGION=us-east-1 scripts/00-check-prereqs.sh` - tools, AWS login, nested-virt support for your instance type.
-2. `scripts/01-deploy-infra.sh` - **Checkpoint:** `kubectl get nodes -L workload` shows 2 `system` + 1 `kvm` node.
-3. `scripts/02-install-virtualization.sh`, then `scripts/verify-kvm.sh` - **Checkpoint:** `/dev/kvm PRESENT`.
-   If it is missing, nested virtualization did not reach the node: stop and read `docs/troubleshooting.md`.
-4. `scripts/03-install-coder.sh`, then `coder login <url>` to create the admin user.
-5. Build the golden image (`ISO_URL=... scripts/04-golden-builder.sh`, then `docs/golden-image.md`).
-   **Checkpoint:** a test VM cloned from `win2022-golden` boots to the login screen.
-6. `scripts/05-push-template.sh`, create a workspace, connect over RDP (`docs/rdp-access.md`).
-7. Tear down with `scripts/99-destroy.sh` (order matters, or EBS/NLB are orphaned and keep billing).
+## Current lab environment
 
-## Not verified - test these early (written from docs/knowledge, never run end to end)
-- **Terraform:** `cpu_options { nested_virtualization }` in `aws_launch_template` needs a recent AWS provider. I could not run `terraform validate` where this was built. Run it first.
-- **Secret as CD in a Windows guest:** `coder-boot.ps1` assumes KubeVirt exposes the Secret as a readable drive. Smoke-test with one VM before relying on it.
-- **Windows Coder agent start:** the boot script sets `CODER_AGENT_TOKEN` and runs `coder_agent.init_script`. Confirm this matches your Coder version's Windows agent flow.
-- **`kubernetes_manifest`** may complain about server-defaulted fields on the VirtualMachine. Fix with `computed_fields` if it does.
-- **Coder Desktop RDP URI** in `coder_app.rdp`: verify the format in your version's docs; `coder port-forward` + `mstsc` always works.
+| Setting | Current configuration |
+|---|---|
+| AWS Region | Mumbai (`ap-south-1`) |
+| EKS Cluster | `coder-win-lab` |
+| Kubernetes | EKS-managed Kubernetes |
+| KubeVirt | v1.10.0 |
+| CDI | v1.67.0 |
+| Coder | v2.40.1 |
+| Coder CLI | v2.40.0 |
+| Windows OS | Windows Server 2022 Desktop Experience |
+| Golden disk | `win2022-gui-golden-v2` |
+| Golden disk size | 91 GiB |
+| ISO PVC | `win2022-iso` |
+| Builder VM | `win-gui-builder-v2` |
+| StorageClass | `gp3` |
+| KVM node label | `workload=kvm` |
 
-## Real-world constraints
-- **Licensing:** Windows Server in a KubeVirt guest on EC2, and RDS CALs for desktop use, are your responsibility. The Microsoft evaluation ISO is for the lab only (time-limited).
-- **Performance:** nested virtualization adds overhead; fine for a demo, not native speed. AWS suggests bare metal for latency-sensitive work.
-- **Capacity:** `m8i.2xlarge` = 8 vCPU/32 GiB, about two 8 GiB VMs. Use `m8i.4xlarge` (+ `kvm_core_count = 8`) for 3-4.
-- **Security (lab level):** Coder is plain HTTP on a public NLB and the EKS API defaults to open. Restrict `api_allowed_cidrs`, then add a domain + ACM certificate before sharing.
-- **Cost:** EKS control plane, one NAT gateway, 2 system nodes, 1 KVM node, EBS. Run `99-destroy.sh` when done.
+These values describe the lab environment used during development. They are not universal defaults for every deployment.
+
+## Project structure
+
+| Directory | Description |
+|---|---|
+| `terraform/` | AWS infrastructure provisioning |
+| `scripts/` | Deployment, installation and verification scripts |
+| `k8s/` | Kubernetes, KubeVirt, CDI and storage manifests |
+| `coder-template/windows-kubevirt/` | Coder Terraform workspace template |
+| `golden-image/` | Windows boot and image preparation scripts |
+| `windows-setup/` | Windows configuration scripts |
+| `docs/` | Architecture, image preparation, RDP and troubleshooting documentation |
+
+## Windows golden image
+
+The project uses a Windows Server 2022 GUI golden disk.
+
+Current image resources:
+
+- DataVolume: `win2022-gui-golden-v2`
+- Persistent disk: 91 GiB
+- Windows installation media PVC: `win2022-iso`
+- Builder VM manifest: `k8s/golden/gui-builder.yaml`
+
+The GUI operating system has been installed and updated. The final Sysprep/generalization process has not yet been completed and validated.
+
+See [Golden Image Guide](docs/golden-image.md).
+
+**Important:** Do not recreate, overwrite or delete the existing golden disk or Windows ISO when working with the current lab.
+
+## Workspace provisioning workflow
+
+The intended workspace workflow is:
+
+1. Developer requests a Windows workspace in Coder.
+2. Coder evaluates the Terraform workspace template.
+3. Terraform creates the Kubernetes bootstrap Secret.
+4. KubeVirt creates a Windows VirtualMachine.
+5. CDI clones the configured golden PVC into a workspace-specific disk.
+6. The Windows VM starts on a worker node labelled `workload=kvm`.
+7. The Windows boot script configures the developer account and RDP.
+8. The Coder agent connects to the Coder server.
+9. The developer accesses the Windows desktop through RDP.
+
+**Validation status:** The infrastructure and manual Windows VM/RDP path have been tested. The complete automated Coder agent and workspace lifecycle flow still requires validation.
+
+## Deployment and setup
+
+### Prerequisites
+
+- AWS account with appropriate permissions.
+- AWS CLI v2.
+- kubectl.
+- Terraform.
+- Helm.
+- Coder CLI.
+- virtctl matching the installed KubeVirt version.
+- Windows Server 2022 installation media.
+- A supported EC2 instance configuration with nested virtualization.
+- An EKS cluster with the required KubeVirt, CDI and storage components.
+
+### Repository setup
+
+```bash
+git clone https://github.com/vinayak432/coder-kubevirt-windows-lab.git
+cd coder-kubevirt-windows-lab
+```
+
+Review the example Terraform configuration:
+
+```text
+terraform/terraform.tfvars.example
+```
+
+Create your own local `terraform.tfvars` with environment-specific values. Do not commit credentials or real secret values.
+
+### Fresh environment deployment
+
+The repository contains scripts for provisioning a new lab:
+
+| Script | Purpose |
+|---|---|
+| `scripts/00-check-prereqs.sh` | Checks prerequisites |
+| `scripts/01-deploy-infra.sh` | Provisions AWS infrastructure |
+| `scripts/02-install-virtualization.sh` | Installs KubeVirt components |
+| `scripts/03-install-coder.sh` | Installs Coder |
+| `scripts/04-golden-builder.sh` | Original golden-image builder workflow |
+| `scripts/05-push-template.sh` | Pushes the Coder template |
+| `scripts/06-create-gui-builder.ps1` | Creates the GUI builder disk |
+| `scripts/verify-kvm.sh` | Checks KVM availability |
+
+Review each script and its prerequisites before execution. Some scripts describe the original deployment workflow and may require adaptation for a fresh environment.
+
+**Do not run the provisioning scripts against an existing cluster without reviewing their effects.**
+
+## RDP connectivity
+
+Two connection paths are relevant:
+
+- **Direct VM access:** `virtctl port-forward` to the KubeVirt VM followed by Microsoft Remote Desktop. This path has been tested in the lab.
+- **Coder-mediated access:** `coder port-forward` through the Windows Coder agent. This path is intended but is not yet fully validated because agent connectivity remains under investigation.
+
+See [RDP Access Guide](docs/rdp-access.md).
+
+## Known limitations and security considerations
+
+- The Windows golden image has not completed final Sysprep validation.
+- Coder agent startup and reconnection after Windows reboot require further testing.
+- The Kubernetes Terraform provider has produced an inconsistent-result error involving `kubernetes_manifest` during workspace provisioning.
+- Coder Desktop RDP URI behavior remains unverified.
+- The bootstrap Secret contains the Coder agent token and Windows developer password.
+- Workspace users currently receive local Administrator privileges. This is intentional for this lab but increases the impact of guest compromise.
+- Use unique credentials and rotate any credentials exposed during development.
+- Secure Coder access with HTTPS, appropriate authentication and network restrictions before wider use.
+- Windows Server licensing and Remote Desktop Services licensing must be reviewed for the intended usage.
+- Nested virtualization has performance and capacity implications.
+
+See [Troubleshooting](docs/troubleshooting.md).
+
+## Cost and cleanup warning
+
+This environment can incur AWS charges from:
+
+- EKS control plane.
+- EC2 worker nodes.
+- NAT Gateway and network traffic.
+- EBS persistent volumes.
+- Load balancers and related resources.
+
+The repository includes `scripts/99-destroy.sh`.
+
+> **WARNING:** This script is destructive. It deletes all VMs, DataVolumes and PVCs in the `coder-workspaces` namespace, uninstalls Coder and its database resources, and destroys Terraform-managed infrastructure. It can delete golden disks and Windows installation storage. Never run it against the current lab unless complete destruction is explicitly intended and all required data has been backed up.
+
+## Documentation
+
+- [Golden Image Guide](docs/golden-image.md)
+- [RDP Access Guide](docs/rdp-access.md)
+- [Troubleshooting Guide](docs/troubleshooting.md)
+
+## Project objective
+
+Demonstrate how Windows GUI developer environments can be provisioned as virtual machines on Kubernetes using KubeVirt, integrated with Coder for developer workspace management and backed by persistent cloud storage.
+
+This project is intended for technical exploration, validation and further development toward a secure, repeatable platform engineering solution.

@@ -1,63 +1,119 @@
-# C:\coder\coder-boot.ps1  -- runs as SYSTEM at every boot (scheduled task "CoderBoot").
-# Reads the bootstrap CD (label CODERBOOT) that the Coder template mounts and starts the Coder agent.
+
+# C:\coder\coder-boot.ps1
+# Runs as SYSTEM through the CoderBoot scheduled task.
+
 $ErrorActionPreference = 'Stop'
 $log = 'C:\coder\boot.log'
-function Log($m) { Add-Content -Path $log -Value ("{0} {1}" -f (Get-Date -Format s), $m) }
-New-Item -ItemType Directory -Force -Path C:\coder | Out-Null
-Log 'boot script start'
 
-# 1. Find the bootstrap disk (retry: the CD can appear a few seconds after boot).
-$cfg = $null
-for ($i = 0; $i -lt 120 -and -not $cfg; $i++) {
-  foreach ($d in (Get-PSDrive -PSProvider FileSystem)) {
-    if (Test-Path (Join-Path $d.Root 'coder_agent_token')) { $cfg = $d.Root; break }
-  }
-  if (-not $cfg) { Start-Sleep -Seconds 5 }
+New-Item -ItemType Directory -Force -Path 'C:\coder' | Out-Null
+
+function Log($message) {
+    Add-Content -Path $log -Value ("{0} {1}" -f (Get-Date -Format s), $message)
 }
-if (-not $cfg) { Log 'bootstrap disk not found'; exit 1 }
-Log "bootstrap disk at $cfg"
 
-function Read-Key($name) { (Get-Content -Raw -Path (Join-Path $cfg $name)).Trim() }
+Log 'Coder boot script started'
+
+# 1. Find the Coder bootstrap CD.
+$cfg = $null
+
+for ($i = 0; $i -lt 120 -and -not $cfg; $i++) {
+    foreach ($drive in (Get-PSDrive -PSProvider FileSystem)) {
+        if (Test-Path (Join-Path $drive.Root 'coder_agent_token')) {
+            $cfg = $drive.Root
+            break
+        }
+    }
+
+    if (-not $cfg) {
+        Start-Sleep -Seconds 5
+    }
+}
+
+if (-not $cfg) {
+    Log 'ERROR: Bootstrap disk not found'
+    exit 1
+}
+
+Log "Bootstrap disk found at $cfg"
+
+function Read-Key($name) {
+    (Get-Content -Raw -Path (Join-Path $cfg $name)).Trim()
+}
+
 $token    = Read-Key 'coder_agent_token'
 $user     = Read-Key 'guest_username'
 $pass     = Read-Key 'guest_password'
 $hostname = Read-Key 'guest_hostname'
-$isAdmin  = (Read-Key 'guest_is_admin') -eq 'true'
+
 Copy-Item -Force (Join-Path $cfg 'coder_init_script') 'C:\coder\agent-init.ps1'
 
-# 2. Grow C: to the disk size chosen in the template (clone may be larger than the golden disk).
+# 2. Expand the Windows partition to use the available disk capacity.
 try {
-  $max = (Get-PartitionSupportedSize -DriveLetter C).SizeMax
-  if ((Get-Partition -DriveLetter C).Size -lt $max) { Resize-Partition -DriveLetter C -Size $max; Log 'resized C:' }
-} catch { Log "resize skipped: $_" }
+    $max = (Get-PartitionSupportedSize -DriveLetter C).SizeMax
+    $current = (Get-Partition -DriveLetter C).Size
 
-# 3. Per-VM identity: computer name (needs one reboot).
-if ($env:COMPUTERNAME -ne $hostname.ToUpper()) {
-  Log "renaming $env:COMPUTERNAME -> $hostname and rebooting"
-  Rename-Computer -NewName $hostname -Force
-  Restart-Computer -Force
-  exit 0
+    if ($current -lt $max) {
+        Resize-Partition -DriveLetter C -Size $max
+        Log 'C: partition expanded'
+    }
+}
+catch {
+    Log "Partition expansion skipped: $_"
 }
 
-# 4. Developer account with a per-workspace password.
-$sec = ConvertTo-SecureString $pass -AsPlainText -Force
-if (Get-LocalUser -Name $user -ErrorAction SilentlyContinue) { Set-LocalUser -Name $user -Password $sec }
-else { New-LocalUser -Name $user -Password $sec -PasswordNeverExpires -AccountNeverExpires | Out-Null }
+# 3. Set a unique computer name for this workspace.
+if ($env:COMPUTERNAME -ne $hostname.ToUpper()) {
+    Log "Renaming computer to $hostname"
+    Rename-Computer -NewName $hostname -Force
+    Restart-Computer -Force
+    exit 0
+}
+
+# 4. Create or update the developer account.
+$securePassword = ConvertTo-SecureString $pass -AsPlainText -Force
+
+$existingUser = Get-LocalUser -Name $user -ErrorAction SilentlyContinue
+
+if ($existingUser) {
+    Set-LocalUser -Name $user -Password $securePassword
+}
+else {
+    New-LocalUser -Name $user `
+        -Password $securePassword `
+        -PasswordNeverExpires `
+        -AccountNeverExpires | Out-Null
+}
+
+# Always grant the workspace user local administrator rights.
+Add-LocalGroupMember -Group 'Administrators' -Member $user -ErrorAction SilentlyContinue
+
+# Allow Remote Desktop access.
 Add-LocalGroupMember -Group 'Remote Desktop Users' -Member $user -ErrorAction SilentlyContinue
-if ($isAdmin) { Add-LocalGroupMember -Group 'Administrators' -Member $user -ErrorAction SilentlyContinue }
-else { Remove-LocalGroupMember -Group 'Administrators' -Member $user -ErrorAction SilentlyContinue }
-# Break-glass built-in Administrator stays disabled.
+
+# Disable the built-in Administrator account.
 Disable-LocalUser -Name 'Administrator' -ErrorAction SilentlyContinue
 
-# 5. RDP (idempotent; also baked into the image).
-Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0
-Enable-NetFirewallRule -DisplayGroup 'Remote Desktop' -ErrorAction SilentlyContinue
-Set-Service TermService -StartupType Automatic; Start-Service TermService
+Log "Developer account configured: $user (local administrator)"
 
-# 6. Start the Coder agent. The init script reads the token from the environment.
-# Verify against your Coder version: the Windows init_script must run as a long-lived process.
+# 5. Enable Remote Desktop.
+Set-ItemProperty `
+    -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' `
+    -Name 'fDenyTSConnections' `
+    -Value 0
+
+Enable-NetFirewallRule -DisplayGroup 'Remote Desktop' -ErrorAction SilentlyContinue
+
+Set-Service TermService -StartupType Automatic
+Start-Service TermService
+
+# 6. Start the Coder agent.
 $env:CODER_AGENT_TOKEN = $token
-Log 'starting coder agent'
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\coder\agent-init.ps1' *>> 'C:\coder\agent.log'
-Log "agent exited with code $LASTEXITCODE"
-exit 1   # non-zero so the task's restart-on-failure policy relaunches it
+
+Log 'Starting Coder agent'
+
+& powershell.exe -NoProfile -ExecutionPolicy Bypass `
+    -File 'C:\coder\agent-init.ps1' *>> 'C:\coder\agent.log'
+
+Log "Coder agent exited with code $LASTEXITCODE"
+
+exit 1
